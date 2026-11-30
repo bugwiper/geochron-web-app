@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geochron</title>
+<style>
+  :root{--bg:#0b0e14;--panel:#141a24;--fg:#e6e9ef;--muted:#8d97a8;--accent:#ffcc33;--line:#2a3445}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  body{display:flex;flex-direction:column}
+  header{background:var(--panel);border-bottom:1px solid var(--line);padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+  .grp{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  label{color:var(--muted);font-size:12px}
+  input,select,button{font:inherit;color:var(--fg);background:#1d2635;border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+  button{cursor:pointer}
+  button:hover{background:#26324a}
+  button.primary{background:var(--accent);color:#1a1400;border-color:var(--accent);font-weight:600;min-width:84px}
+  input[type=range]{padding:0;width:150px;accent-color:var(--accent)}
+  input[type=checkbox]{accent-color:var(--accent)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .seg button{border:0;border-radius:0;background:#1d2635}
+  .seg button.on{background:var(--accent);color:#1a1400;font-weight:600}
+  #stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:8px}
+  canvas{display:block;border-radius:6px;box-shadow:0 4px 30px #0008;background:#000}
+  #info{display:flex;flex-wrap:wrap;gap:4px 22px;padding:6px 14px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;border-top:1px solid var(--line)}
+  #info b{color:var(--fg);font-weight:600}
+  footer{padding:2px 14px 8px;color:#5d6778;font-size:11px}
+  a{color:#7fa8d9}
+</style>
+</head>
+<body>
+<header>
+  <div class="grp">
+    <input id="dt" type="datetime-local" step="1" title="Datum und Uhrzeit">
+    <select id="tz" title="Zeitzone der Eingabe"><option value="local">Lokalzeit</option><option value="utc">UTC</option></select>
+    <button id="now">Jetzt</button>
+    <button id="play" class="primary">▶ Play</button>
+  </div>
+  <div class="grp">
+    <label for="speed">Tempo</label>
+    <select id="speed">
+      <option value="f:1">Echtzeit (1×)</option>
+      <option value="f:60">1 Min / s</option>
+      <option value="f:600">10 Min / s</option>
+      <option value="f:3600" selected>1 Std / s</option>
+      <option value="f:21600">6 Std / s</option>
+      <option value="f:86400">1 Tag / s (komplett)</option>
+      <option value="y:60">Jahr in 60 s – nur Sonnenstand</option>
+      <option value="y:30">Jahr in 30 s – nur Sonnenstand</option>
+      <option value="y:10">Jahr in 10 s – nur Sonnenstand</option>
+    </select>
+    <label><input id="rev" type="checkbox"> rückwärts</label>
+  </div>
+  <div class="grp">
+    <div class="seg" id="viewSeg">
+      <button data-v="sun" class="on" title="Sonne bleibt in der Mitte, die Karte läuft durch">Sonne zentriert</button>
+      <button data-v="map" title="Karte steht, die Tag/Nacht-Grenze wandert">Karte fix</button>
+    </div>
+  </div>
+  <div class="grp">
+    <label>Tag <input id="doy" type="range" min="1" max="365" value="1"></label>
+    <label>Uhrzeit <input id="tod" type="range" min="0" max="1439" value="0"></label>
+  </div>
+  <div class="grp">
+    <label><input id="optGrid" type="checkbox" checked> Gitter</label>
+    <label><input id="optMonths" type="checkbox" checked> Monatsmarken</label>
+  </div>
+</header>
+<div id="stage"><canvas id="cv"></canvas></div>
+<div id="info">
+  <span>UTC <b id="iUtc"></b></span>
+  <span>Lokal <b id="iLoc"></b></span>
+  <span>Deklination <b id="iDec"></b></span>
+  <span>Zeitgleichung <b id="iEot"></b></span>
+  <span>Subsolarpunkt <b id="iSub"></b></span>
+</div>
+<footer>Karte: <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a> (Public Domain) · Sonnenstand nach NOAA-Näherung (Genauigkeit ≈ 0,01°)</footer>
+
+<script>
+"use strict";
+const DAY = 86400000, RAD = Math.PI / 180;
+const $ = id => document.getElementById(id);
+const mod = (x, m) => ((x % m) + m) % m;
+const wrap180 = x => mod(x + 180, 360) - 180;
+const p2 = n => String(n).padStart(2, "0");
+
+/* ---------- Astronomie ---------- */
+function sunAt(ms) {
+  const n = ms / DAY + 2440587.5 - 2451545.0;
+  const L = mod(280.460 + 0.9856474 * n, 360);
+  const g = mod(357.528 + 0.9856003 * n, 360) * RAD;
+  const lam = (L + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * RAD;
+  const eps = (23.439 - 0.0000004 * n) * RAD;
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lam)) / RAD;
+  const ra = mod(Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)) / RAD, 360);
+  const eot = wrap180(L - ra);              // Grad; >0 = Sonnenuhr geht vor; 1° = 4 min
+  return { dec, eot };
+}
+// Länge des mittleren Subsolarpunkts (Mittlere Sonne), 12:00 UTC -> 0°
+const lonMeanAt = ms => wrap180(180 - 15 * (mod(ms, DAY) / 3600000));
+
+/* ---------- Zustand ---------- */
+let simMs = Date.now();
+let dayAcc = 0;          // Bruchteil eines Tages (nur Jahres-Modus)
+let playing = false;
+let speed = { type: "f", v: 3600 };
+let view = "sun";        // "sun" | "map"
+let dirty = true;
+let tzUtc = false;
+
+/* ---------- Karte laden ---------- */
+const mapImg = new Image();
+mapImg.onload = () => { dirty = true; };
+mapImg.onerror = () => { alert("map.jpg konnte nicht geladen werden."); };
+mapImg.src = "map.jpg";
+
+/* ---------- Canvas ---------- */
+const cv = $("cv"), ctx = cv.getContext("2d");
+let W = 800, H = 400, dpr = 1;
+function resize() {
+  const st = $("stage");
+  const availW = st.clientWidth - 16, availH = st.clientHeight - 16;
+  W = Math.max(320, Math.floor(Math.min(availW, availH * 2)));
+  H = Math.floor(W / 2);
+  dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  cv.style.width = W + "px"; cv.style.height = H + "px";
+  dirty = true;
+}
+window.addEventListener("resize", resize);
+
+/* ---------- Schatten (Dämmerungsstufen) ---------- */
+const SW = 720, SH = 360;
+const shadeCv = document.createElement("canvas"); shadeCv.width = SW; shadeCv.height = SH;
+const sctx = shadeCv.getContext("2d");
+const shadeImg = sctx.createImageData(SW, SH);
+const sd = shadeImg.data;
+for (let p = 0; p < sd.length; p += 4) { sd[p] = 3; sd[p + 1] = 6; sd[p + 2] = 28; }
+const sinLat = new Float64Array(SH), cosLat = new Float64Array(SH), cosDl = new Float64Array(SW);
+for (let j = 0; j < SH; j++) { const la = (90 - (j + 0.5) / SH * 180) * RAD; sinLat[j] = Math.sin(la); cosLat[j] = Math.cos(la); }
+// Sonnenhöhe h (°) -> Deckkraft: Tag 0 | bürgerlich | nautisch | astronomisch | Nacht
+const STOPS = [[0, 0], [-6, .28], [-12, .46], [-18, .60], [-90, .68]];
+function alphaOf(h) {
+  if (h >= 0) return 0;
+  for (let k = 1; k < STOPS.length; k++) {
+    if (h >= STOPS[k][0]) {
+      const [h0, a0] = STOPS[k - 1], [h1, a1] = STOPS[k];
+      return a0 + (a1 - a0) * (h - h0) / (h1 - h0);
+    }
+  }
+  return STOPS[STOPS.length - 1][1];
+}
+const LUT = new Uint8Array(1024);
+for (let k = 0; k < 1024; k++) LUT[k] = Math.round(alphaOf(Math.asin(k / 1023 * 2 - 1) / RAD) * 255);
+
+function renderShade(vc, sunLon, dec) {
+  const s = Math.sin(dec * RAD), c = Math.cos(dec * RAD);
+  for (let i = 0; i < SW; i++) cosDl[i] = Math.cos((vc - 180 + (i + 0.5) / SW * 360 - sunLon) * RAD);
+  let p = 3;
+  for (let j = 0; j < SH; j++) {
+    const A = sinLat[j] * s, B = cosLat[j] * c;
+    for (let i = 0; i < SW; i++, p += 4) sd[p] = LUT[((A + B * cosDl[i] + 1) * 511.5) | 0];
+  }
+  sctx.putImageData(shadeImg, 0, 0);
+}
+
+/* ---------- Analemma ---------- */
+let anaYear = null, anaPts = [];
+function buildAnalemma(year) {
+  anaYear = year; anaPts = [];
+  const t0 = Date.UTC(year, 0, 1, 12);
+  const n = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / DAY;
+  for (let d = 0; d <= n; d++) { const s = sunAt(t0 + d * DAY); anaPts.push({ dx: -s.eot, dec: s.dec }); }
+}
+const MONTHS = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+
+/* ---------- Zeichnen ---------- */
+const xOfLon = (lon, vc) => mod(lon - vc + 180, 360) / 360 * W;
+const yOfLat = lat => (90 - lat) / 180 * H;
+
+function render() {
+  const eff = simMs + dayAcc * DAY;          // Zeit für Sonnen-Deklination / Zeitgleichung
+  const sun = sunAt(eff);
+  const lonMean = lonMeanAt(simMs);          // Karten-Drehung folgt simMs (im Jahres-Modus eingefroren)
+  const sunLon = wrap180(lonMean - sun.eot);
+  const vc = view === "sun" ? lonMean : 0;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  // Karte (endlos)
+  if (mapImg.complete && mapImg.naturalWidth) {
+    const ox = -mod(vc, 360) / 360 * W;
+    ctx.drawImage(mapImg, ox, 0, W, H);
+    ctx.drawImage(mapImg, ox + W, 0, W, H);
+  } else { ctx.fillStyle = "#123"; ctx.fillRect(0, 0, W, H); }
+
+  // Schatten
+  renderShade(vc, sunLon, sun.dec);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(shadeCv, 0, 0, W, H);
+
+  // Gitter
+  if ($("optGrid").checked) {
+    ctx.lineWidth = 1; ctx.strokeStyle = "rgba(255,255,255,.14)";
+    ctx.beginPath();
+    for (let lon = -180; lon < 180; lon += 30) { const x = Math.round(xOfLon(lon, vc)) + .5; ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+    for (let lat = -60; lat <= 60; lat += 30) { const y = Math.round(yOfLat(lat)) + .5; ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
+    ctx.setLineDash([5, 5]); ctx.strokeStyle = "rgba(255,200,80,.35)"; ctx.beginPath();
+    for (const lat of [23.44, -23.44]) { const y = yOfLat(lat); ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // Analemma (Mittelachse = mittlere Sonne)
+  const year = new Date(simMs).getUTCFullYear();
+  if (anaYear !== year) buildAnalemma(year);
+  const ax = xOfLon(lonMean, vc);
+  const mapPt = (pt, off) => [ax + off + pt.dx / 360 * W, yOfLat(pt.dec)];
+  for (const off of [-W, 0, W]) {
+    if (ax + off < -40 || ax + off > W + 40) continue;
+    ctx.beginPath();
+    anaPts.forEach((pt, i) => { const [x, y] = mapPt(pt, off); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 3.5; ctx.stroke();   // heller Saum für Kontrast
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 1.6; ctx.stroke();
+    if ($("optMonths").checked && W > 600) {
+      ctx.font = "10px system-ui,sans-serif"; ctx.textBaseline = "middle";
+      for (let m = 0; m < 12; m++) {
+        const d = Math.round((Date.UTC(year, m, 1) - Date.UTC(year, 0, 1)) / DAY);
+        const [x, y] = mapPt(anaPts[d], off);
+        ctx.fillStyle = "#000"; ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 7); ctx.fill();
+        ctx.lineWidth = 2.5; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.strokeText(MONTHS[m], x + 8, y);
+        ctx.fillStyle = "#fff"; ctx.fillText(MONTHS[m], x + 8, y);
+      }
+    }
+  }
+
+  // Sonne
+  const sx = xOfLon(sunLon, vc), sy = yOfLat(sun.dec);
+  for (const off of [-W, 0, W]) {
+    const x = sx + off; if (x < -30 || x > W + 30) continue;
+    const g = ctx.createRadialGradient(x, sy, 0, x, sy, 22);
+    g.addColorStop(0, "rgba(255,240,150,.95)"); g.addColorStop(.25, "rgba(255,220,90,.55)"); g.addColorStop(1, "rgba(255,200,50,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, sy, 22, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fffbe0"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, sy, 5, 0, 7); ctx.fill(); ctx.stroke();
+  }
+  return { sun, sunLon };
+}
+
+/* ---------- Zeitfelder / Bedienung ---------- */
+function fields(ms) {
+  const d = new Date(ms);
+  return tzUtc
+    ? { y: d.getUTCFullYear(), mo: d.getUTCMonth(), d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds() }
+    : { y: d.getFullYear(), mo: d.getMonth(), d: d.getDate(), h: d.getHours(), mi: d.getMinutes(), s: d.getSeconds() };
+}
+function compose(f) {
+  return tzUtc ? Date.UTC(f.y, f.mo, f.d, f.h, f.mi, f.s) : new Date(f.y, f.mo, f.d, f.h, f.mi, f.s).getTime();
+}
+const fmtInput = f => `${f.y}-${p2(f.mo + 1)}-${p2(f.d)}T${p2(f.h)}:${p2(f.mi)}:${p2(f.s)}`;
+const fmtUtc = ms => { const d = new Date(ms); return `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`; };
+const fmtLoc = ms => { const f = new Date(ms); return `${f.getFullYear()}-${p2(f.getMonth() + 1)}-${p2(f.getDate())} ${p2(f.getHours())}:${p2(f.getMinutes())}:${p2(f.getSeconds())}`; };
+
+function setTime(ms) { simMs = ms; dayAcc = 0; dirty = true; syncControls(true); }
+
+function syncControls(force) {
+  const f = fields(simMs);
+  const act = document.activeElement;
+  if (force || act !== $("dt")) $("dt").value = fmtInput(f);
+  const yStart = compose({ ...f, mo: 0, d: 1, h: 0, mi: 0, s: 0 });
+  const yEnd = compose({ ...f, y: f.y + 1, mo: 0, d: 1, h: 0, mi: 0, s: 0 });
+  const doy = Math.floor((compose({ ...f, h: 0, mi: 0, s: 0 }) - yStart) / DAY + 0.5) + 1;
+  $("doy").max = Math.round((yEnd - yStart) / DAY);
+  if (force || act !== $("doy")) $("doy").value = doy;
+  if (force || act !== $("tod")) $("tod").value = f.h * 60 + f.mi;
+}
+
+$("dt").addEventListener("change", e => {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?/.exec(e.target.value);
+  if (!m) return;
+  setTime(compose({ y: +m[1], mo: +m[2] - 1, d: +m[3], h: +m[4], mi: +m[5], s: +(m[6] || 0) }));
+});
+$("doy").addEventListener("input", e => {
+  const f = fields(simMs); setTime(compose({ ...f, mo: 0, d: +e.target.value }));
+});
+$("tod").addEventListener("input", e => {
+  const f = fields(simMs), v = +e.target.value; setTime(compose({ ...f, h: Math.floor(v / 60), mi: v % 60, s: 0 }));
+});
+$("tz").addEventListener("change", e => { tzUtc = e.target.value === "utc"; syncControls(true); });
+$("now").addEventListener("click", () => setTime(Date.now()));
+$("play").addEventListener("click", () => {
+  playing = !playing;
+  $("play").textContent = playing ? "❚❚ Pause" : "▶ Play";
+  if (!playing) { simMs += dayAcc * 0; }  // Zustand bleibt stehen
+});
+function readSpeed() {
+  const [t, v] = $("speed").value.split(":");
+  speed = t === "y" ? { type: "y", v: 365.25 / +v } : { type: "f", v: +v };
+  if (t !== "y") dayAcc = 0;
+  dirty = true;
+}
+$("speed").addEventListener("change", readSpeed);
+$("viewSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  view = b.dataset.v;
+  document.querySelectorAll("#viewSeg button").forEach(x => x.classList.toggle("on", x === b));
+  dirty = true;
+});
+$("optGrid").addEventListener("change", () => dirty = true);
+$("optMonths").addEventListener("change", () => dirty = true);
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); $("play").click(); }
+});
+
+/* ---------- Info ---------- */
+const fmtLat = v => Math.abs(v).toFixed(2) + "° " + (v >= 0 ? "N" : "S");
+const fmtLon = v => Math.abs(v).toFixed(2) + "° " + (v >= 0 ? "O" : "W");
+function fmtEot(deg) {
+  const sec = Math.round(Math.abs(deg) * 240);
+  return (deg < 0 ? "−" : "+") + Math.floor(sec / 60) + "m " + p2(sec % 60) + "s";
+}
+function updateInfo(r) {
+  $("iUtc").textContent = fmtUtc(simMs);
+  $("iLoc").textContent = fmtLoc(simMs);
+  $("iDec").textContent = fmtLat(r.sun.dec);
+  $("iEot").textContent = fmtEot(r.sun.eot);
+  $("iSub").textContent = fmtLat(r.sun.dec) + ", " + fmtLon(r.sunLon);
+}
+
+/* ---------- Hauptschleife ---------- */
+let last = performance.now(), infoT = 0;
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (playing) {
+    const sgn = $("rev").checked ? -1 : 1;
+    if (speed.type === "y") {
+      dayAcc += sgn * dt * speed.v;
+      const whole = Math.trunc(dayAcc);
+      if (whole) { simMs += whole * DAY; dayAcc -= whole; }   // Uhrzeit bleibt konstant -> Karte eingefroren
+    } else {
+      simMs += sgn * dt * 1000 * speed.v;
+    }
+    dirty = true;
+  }
+  if (dirty) {
+    const r = render(); dirty = false;
+    infoT -= dt;
+    if (infoT <= 0 || !playing) { infoT = 0.1; updateInfo(r); syncControls(false); }
+  }
+  requestAnimationFrame(frame);
+}
+
+readSpeed(); resize(); syncControls(true);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
