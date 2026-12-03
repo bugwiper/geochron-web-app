@@ -27,6 +27,12 @@
   #info b{color:var(--fg);font-weight:600}
   footer{padding:2px 14px 8px;color:#5d6778;font-size:11px}
   a{color:#7fa8d9}
+  [hidden]{display:none!important}
+  #wrap3d{position:relative;border-radius:6px;overflow:hidden;box-shadow:0 4px 30px #0008}
+  #wrap3d canvas{box-shadow:none;border-radius:0;touch-action:none}
+  #labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+  .lbl{position:absolute;transform:translate(12px,-50%);color:#dfe6f5;font-size:12px;text-shadow:0 0 4px #000,0 0 2px #000;white-space:nowrap}
+  #note3d{position:absolute;left:8px;bottom:6px;color:#8d97a8;font-size:11px;pointer-events:none}
 </style>
 </head>
 <body>
@@ -53,6 +59,20 @@
     <label><input id="rev" type="checkbox"> rückwärts</label>
   </div>
   <div class="grp">
+    <div class="seg" id="dimSeg">
+      <button data-d="2" class="on">2D Karte</button>
+      <button data-d="3" title="Globus mit Erde, Sonne, Mond und Bahnen">3D</button>
+    </div>
+  </div>
+  <div class="grp" id="grp3d" hidden>
+    <div class="seg" id="v3Seg">
+      <button data-v3="earth" class="on" title="Erde im Zentrum, Mond und Sonnenrichtung">Erde</button>
+      <button data-v3="system" title="Sonne, Erdbahn, Erde und Mondbahn (schematisch)">System</button>
+    </div>
+    <label><input id="opt3follow" type="checkbox" checked> Sonne folgen</label>
+    <span id="quick3d" class="grp"><button id="qSun">Zur Sonne</button><button id="qNorth">Nordpol</button></span>
+  </div>
+  <div class="grp" id="grp2d">
     <div class="seg" id="viewSeg">
       <button data-v="sun" class="on" title="Sonne bleibt in der Mitte, die Karte läuft durch">Sonne zentriert</button>
       <button data-v="map" title="Karte steht, die Tag/Nacht-Grenze wandert">Karte fix</button>
@@ -70,7 +90,10 @@
     <label><input id="optMoonVis" type="checkbox" checked> Mondsichtbarkeit</label>
   </div>
 </header>
-<div id="stage"><canvas id="cv"></canvas></div>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="wrap3d" hidden><canvas id="cv3"></canvas><div id="labels"></div><div id="note3d">nicht maßstäblich · Ziehen: drehen · Scrollen: zoomen</div></div>
+</div>
 <div id="info">
   <span>UTC <b id="iUtc"></b></span>
   <span>Lokal <b id="iLoc"></b></span>
@@ -83,6 +106,8 @@
 </div>
 <footer>Karte: <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a> (Public Domain) · Sonnenstand nach NOAA-Näherung (Genauigkeit ≈ 0,01°)</footer>
 
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
 <script>
 "use strict";
 const DAY = 86400000, RAD = Math.PI / 180;
@@ -130,6 +155,20 @@ let speed = { type: "f", v: 3600 };
 let view = "sun";        // "sun" | "map"
 let dirty = true;
 let tzUtc = false;
+let mode3d = false;
+
+// Gemeinsamer Sonnen-/Mond-Zustand für 2D und 3D
+function state() {
+  const eff = simMs + dayAcc * DAY;          // Zeit für Deklination / Zeitgleichung
+  const sun = sunAt(eff);
+  const lonMean = lonMeanAt(simMs);          // Erdrotation folgt simMs (im Jahres-Modus eingefroren)
+  const sunLon = wrap180(lonMean - sun.eot);
+  const mn = moonAt(eff);
+  const elong = mod(mn.lam - sun.lam, 360);  // ekliptikale Elongation -> Phase
+  const illum = (1 - Math.cos(elong * RAD)) / 2;
+  const moonLon = wrap180(sunLon + wrap180(mn.ra - sun.ra));
+  return { eff, sun, lonMean, sunLon, mn, elong, illum, moonLon };
+}
 
 /* ---------- Karte laden ---------- */
 const mapImg = new Image();
@@ -149,6 +188,7 @@ function resize() {
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   cv.style.width = W + "px"; cv.style.height = H + "px";
   dirty = true;
+  if (typeof resize3d === "function") resize3d(Math.max(320, availW), Math.max(240, availH));
 }
 window.addEventListener("resize", resize);
 
@@ -223,17 +263,8 @@ const xOfLon = (lon, vc) => mod(lon - vc + 180, 360) / 360 * W;
 const yOfLat = lat => (90 - lat) / 180 * H;
 
 function render() {
-  const eff = simMs + dayAcc * DAY;          // Zeit für Sonnen-Deklination / Zeitgleichung
-  const sun = sunAt(eff);
-  const lonMean = lonMeanAt(simMs);          // Karten-Drehung folgt simMs (im Jahres-Modus eingefroren)
-  const sunLon = wrap180(lonMean - sun.eot);
+  const { sun, lonMean, sunLon, mn, elong, illum, moonLon } = state();
   const vc = view === "sun" ? lonMean : 0;
-
-  // Mond relativ zur Sonne (Rektaszensions-Differenz), Phase aus ekliptikaler Elongation
-  const mn = moonAt(eff);
-  const elong = mod(mn.lam - sun.lam, 360);
-  const illum = (1 - Math.cos(elong * RAD)) / 2;
-  const moonLon = wrap180(sunLon + wrap180(mn.ra - sun.ra));
   const showMoon = $("optMoon").checked;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -454,7 +485,11 @@ function frame(now) {
     }
     dirty = true;
   }
-  if (dirty) {
+  if (mode3d) {
+    const r = render3d(dt);
+    infoT -= dt;
+    if (infoT <= 0) { infoT = 0.1; updateInfo(r); syncControls(false); }
+  } else if (dirty) {
     const r = render(); dirty = false;
     infoT -= dt;
     if (infoT <= 0 || !playing) { infoT = 0.1; updateInfo(r); syncControls(false); }
@@ -465,5 +500,6 @@ function frame(now) {
 readSpeed(); resize(); syncControls(true);
 requestAnimationFrame(frame);
 </script>
+<script src="globe3d.js"></script>
 </body>
 </html>
